@@ -1,10 +1,10 @@
 const express = require('express');
 const { Pool } = require('pg');
 const cors = require('cors');
+const { isValidGrade, convertVToFont, calculateStats } = require('./boulderLib');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-
 
 app.use(cors());
 app.use(express.json());
@@ -13,7 +13,6 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false
 });
-
 
 const initDb = async () => {
   const query = `
@@ -35,11 +34,24 @@ const initDb = async () => {
 };
 initDb();
 
-// REST API ENDPOINTS (CRUD)
+// REST API ENDPOINTS (CRUD + Custom Library Integration)
 app.get('/api/boulders', async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM boulders ORDER BY created_at DESC');
-    res.json(result.rows);
+    const enriched = result.rows.map(row => ({
+      ...row,
+      fontGrade: convertVToFont(row.grade)
+    }));
+    res.json(enriched);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/stats', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM boulders');
+    res.json(calculateStats(result.rows));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -47,12 +59,27 @@ app.get('/api/boulders', async (req, res) => {
 
 app.post('/api/boulders', async (req, res) => {
   const { name, grade, location, status } = req.body;
+
+  if (!name || !grade || !location) {
+    return res.status(400).json({ error: 'Name, grade, and location are required.' });
+  }
+
+  if (!isValidGrade(grade)) {
+    return res.status(400).json({ error: 'Invalid grade. Please use V0–V17 (e.g., V4, V8).' });
+  }
+
+  const normalizedGrade = grade.trim().toUpperCase();
+
   try {
     const result = await pool.query(
       'INSERT INTO boulders (name, grade, location, status) VALUES ($1, $2, $3, $4) RETURNING *',
-      [name, grade, location, status || 'Project']
+      [name.trim(), normalizedGrade, location.trim(), status || 'Project']
     );
-    res.status(201).json(result.rows[0]);
+    const created = result.rows[0];
+    res.status(201).json({
+      ...created,
+      fontGrade: convertVToFont(created.grade)
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -67,7 +94,11 @@ app.put('/api/boulders/:id', async (req, res) => {
       [name, grade, location, status, id]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'Climb not found' });
-    res.json(result.rows[0]);
+    const updated = result.rows[0];
+    res.json({
+      ...updated,
+      fontGrade: convertVToFont(updated.grade)
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
